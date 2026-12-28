@@ -1,4 +1,4 @@
-name: Build APK
+namename: Build APK
 
 on:
   push:
@@ -12,10 +12,38 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Checkout repository
+        uses: actions/checkout@v4
 
-      - name: Unzip project
-        run: unzip -o project.zip
+      - name: Find and extract a valid Android project archive
+        shell: bash
+        run: |
+          set -euo pipefail
+          echo "Repository files:"
+          ls -lah
+          selected=""
+          for archive in "project-valid.zip" "project(1).zip" "project.zip" "tehnokarta-1.3.8-github-ready.zip" "tehnokarta-app-1.3.8-source.zip"; do
+            if [ -f "$archive" ] && unzip -tq "$archive" >/dev/null 2>&1; then
+              if unzip -Z1 "$archive" | grep -Eq '(^|/)app/build\.gradle$' && unzip -Z1 "$archive" | grep -Eq '(^|/)settings\.gradle$'; then
+                selected="$archive"
+                break
+              fi
+            fi
+          done
+          if [ -z "$selected" ]; then
+            echo "::error::No valid ZIP containing app/build.gradle and settings.gradle was found."
+            ls -lah ./*.zip 2>/dev/null || true
+            exit 1
+          fi
+          echo "Using archive: $selected"
+          unzip -oq "$selected" -d .
+          if [ ! -f app/build.gradle ] || [ ! -f settings.gradle ]; then
+            echo "::error::Android Gradle files are not at repository root after extraction."
+            find . -maxdepth 4 -type f | sort | head -200
+            exit 1
+          fi
+          echo "Android project extracted successfully."
+          ls -lah app
 
       - name: Setup Java 17
         uses: actions/setup-java@v4
@@ -24,7 +52,9 @@ jobs:
           java-version: '17'
 
       - name: Ensure permanent keystore
+        shell: bash
         run: |
+          set -euo pipefail
           if [ ! -f keystore.jks ]; then
             keytool -genkeypair -v \
               -keystore keystore.jks \
@@ -33,16 +63,17 @@ jobs:
               -storepass technokarta123 \
               -keypass technokarta123 \
               -dname "CN=TehnoKarta, OU=App, O=TehnoKarta, L=Helsinki, S=Uusimaa, C=FI"
-            git config --global user.email "actions@github.com"
-            git config --global user.name "GitHub Actions"
+            git config user.email "actions@github.com"
+            git config user.name "GitHub Actions"
             git add keystore.jks
-            git commit -m "Add permanent keystore [skip ci]"
-            git push origin HEAD:main
+            git commit -m "Add permanent keystore [skip ci]" || true
+            git push origin HEAD:main || true
           fi
 
       - name: Write signed build.gradle
+        shell: bash
         run: |
-          cat > app/build.gradle << 'EOF'
+          cat > app/build.gradle <<'GRADLE'
           plugins {
               id 'com.android.application'
               id 'org.jetbrains.kotlin.android'
@@ -82,7 +113,7 @@ jobs:
               implementation 'androidx.appcompat:appcompat:1.6.1'
               implementation 'androidx.core:core-ktx:1.12.0'
           }
-          EOF
+          GRADLE
 
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v3
@@ -92,11 +123,9 @@ jobs:
       - name: Build release APK
         run: gradle assembleRelease --no-daemon
 
-      - name: Upload APK to Release
-        uses: softprops/action-gh-release@v1
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
         with:
-          tag_name: v1.0.${{ github.run_number }}
-          name: ТехноКарта 1.0.${{ github.run_number }}
-          files: app/build/outputs/apk/release/app-release.apk
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          name: tehnokarta-release-apk
+          path: app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
