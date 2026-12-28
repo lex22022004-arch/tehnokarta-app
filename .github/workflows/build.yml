@@ -23,19 +23,80 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - name: Ensure permanent keystore
+        run: |
+          if [ ! -f keystore.jks ]; then
+            keytool -genkeypair -v \
+              -keystore keystore.jks \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -alias tk \
+              -storepass technokarta123 \
+              -keypass technokarta123 \
+              -dname "CN=TehnoKarta, OU=App, O=TehnoKarta, L=Helsinki, S=Uusimaa, C=FI"
+            git config --global user.email "actions@github.com"
+            git config --global user.name "GitHub Actions"
+            git add keystore.jks
+            git commit -m "Add permanent keystore [skip ci]"
+            git push origin HEAD:main
+          fi
+
+      - name: Write signed build.gradle
+        run: |
+          cat > app/build.gradle << 'EOF'
+          plugins {
+              id 'com.android.application'
+              id 'org.jetbrains.kotlin.android'
+          }
+          def buildNum = (System.getenv("GITHUB_RUN_NUMBER") ?: "2").toInteger()
+          android {
+              namespace 'com.tehnokarta.app'
+              compileSdk 34
+              defaultConfig {
+                  applicationId "com.tehnokarta.app"
+                  minSdk 24
+                  targetSdk 34
+                  versionCode buildNum
+                  versionName "1.0." + buildNum
+              }
+              signingConfigs {
+                  release {
+                      storeFile file("../keystore.jks")
+                      storePassword "technokarta123"
+                      keyAlias "tk"
+                      keyPassword "technokarta123"
+                  }
+              }
+              buildTypes {
+                  release {
+                      signingConfig signingConfigs.release
+                      minifyEnabled false
+                  }
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_1_8
+                  targetCompatibility JavaVersion.VERSION_1_8
+              }
+              kotlinOptions { jvmTarget = '1.8' }
+          }
+          dependencies {
+              implementation 'androidx.appcompat:appcompat:1.6.1'
+              implementation 'androidx.core:core-ktx:1.12.0'
+          }
+          EOF
+
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v3
         with:
           gradle-version: '8.5'
 
-      - name: Build debug APK
-        run: gradle assembleDebug --no-daemon
+      - name: Build release APK
+        run: gradle assembleRelease --no-daemon
 
       - name: Upload APK to Release
         uses: softprops/action-gh-release@v1
         with:
           tag_name: v1.0.${{ github.run_number }}
           name: ТехноКарта 1.0.${{ github.run_number }}
-          files: app/build/outputs/apk/debug/app-debug.apk
+          files: app/build/outputs/apk/release/app-release.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
